@@ -13,6 +13,7 @@ import { createAdminClient } from "@/lib/supabase/server";
 import { todayIn } from "@/lib/va-flow";
 import { normalizeScope } from "@/lib/va-scope";
 import { localDate, zoneOf } from "@/lib/week";
+import { CHALLENGE_LEVELS, type ChallengeLevel } from "./types";
 
 type Db = ReturnType<typeof createAdminClient>;
 
@@ -21,9 +22,16 @@ export type CallPracticeSettings = {
   dailyCap: number;
   allOffices: boolean;
   requirePhonesRole: boolean;
+  challengeLevel: ChallengeLevel;
 };
 
-const DEFAULT_SETTINGS: CallPracticeSettings = { enabled: false, dailyCap: 15, allOffices: false, requirePhonesRole: false };
+const DEFAULT_SETTINGS: CallPracticeSettings = {
+  enabled: false,
+  dailyCap: 15,
+  allOffices: false,
+  requirePhonesRole: false,
+  challengeLevel: "standard",
+};
 
 export type CallAccess =
   | { allowed: true; settings: CallPracticeSettings; officeId: string; timeZone: string }
@@ -47,7 +55,16 @@ export async function loadCallSettings(db: Db = createAdminClient()): Promise<Ca
     dailyCap: data.daily_cap,
     allOffices: data.all_offices,
     requirePhonesRole: data.require_phones_role,
+    challengeLevel: await loadChallengeLevel(db),
   };
+}
+
+// Read on its own, so the other settings still work before
+// supabase/call-leniency.sql has added the column (missing = Standard).
+async function loadChallengeLevel(db: Db): Promise<ChallengeLevel> {
+  const { data, error } = await db.from("call_practice_settings").select("challenge_level").eq("id", true).maybeSingle();
+  const level = error ? null : (data as { challenge_level: string | null } | null)?.challenge_level;
+  return CHALLENGE_LEVELS.find((l) => l === level) ?? "standard";
 }
 
 export async function officeHasCallPractice(officeId: string, settings: CallPracticeSettings, db: Db = createAdminClient()) {

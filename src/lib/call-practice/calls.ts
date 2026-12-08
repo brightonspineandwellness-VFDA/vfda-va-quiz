@@ -11,10 +11,10 @@ import { ACCESS_MESSAGES, callAccess, callsStartedToday } from "./access";
 import { gradeCall, type GradedCall } from "./grade";
 import { syncRoleplayProof } from "./proof";
 import { speechChars } from "./tts";
-import { makePersona, roleplayScenario, targetTurns, turnLimit, vaClosed, type Persona } from "./personas";
-import { foldSummary, needsFold, patientReply, patientSystemPrompt, windowStart, type TurnUsage } from "./patient";
-import { cadenceSources, loadCallContext } from "./rules";
-import { CALL_TYPES, isRoleplayFor, type CadenceSource, type CallType, type PublicPersona, type Roleplay, type TranscriptEntry } from "./types";
+import { makePersona, roleplayScenario, targetTurns, turnLimit, vaClosed, WRAP_UP_SECONDS, type Persona } from "./personas";
+import { foldSummary, needsFold, patientReply, patientSystemPrompt, windowStart, WRAP_UP_NOTE, type TurnUsage } from "./patient";
+import { cadenceSources, loadCallContext, type CallContext } from "./rules";
+import { CALL_TYPES, GRADING_VERSION, isRoleplayFor, type CadenceSource, type CallType, type PublicPersona, type Roleplay, type TranscriptEntry } from "./types";
 
 type Db = ReturnType<typeof createAdminClient>;
 
@@ -67,7 +67,11 @@ function addUsage(u: Usage, t: TurnUsage): Usage {
 }
 
 const now = () => new Date().toISOString();
-export const publicPersona = (p: Persona): PublicPersona => ({ firstName: p.firstName, voice: p.voice });
+export const publicPersona = (p: Persona): PublicPersona => ({
+  firstName: p.firstName,
+  voice: p.voice,
+  ...(p.outbound ? { task: `You're calling ${p.firstName} ${p.lastName} to confirm their visit tomorrow.` } : {}),
+});
 
 export async function loadOwnCall(user: Pick<CurrentUser, "id">, id: string, db: Db = createAdminClient()): Promise<CallRow | null> {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
@@ -103,12 +107,12 @@ export async function startCall(
 
   const ctx = await loadCallContext(access.officeId, db);
   const scenario = roleplay ? await roleplayScenario(db, access.officeId, roleplay) : null;
-  const persona = makePersona({ callType, roleplay, ctx, scenarioStem: scenario?.stem });
+  const persona = makePersona({ callType, roleplay, challengeLevel: access.settings.challengeLevel, scenarioStem: scenario?.stem });
   const prompt = patientSystemPrompt({ ctx, persona, callType, targetTurns: targetTurns(callType) });
   const stored: StoredPersona = { ...persona, prompt, scenarioCode: scenario?.code };
 
   // In a confirmation call the VA phones the patient, who answers first.
-  const opening: TranscriptEntry | null = roleplay === "confirmation" ? { speaker: "patient", text: "Hello?", at: now() } : null;
+  const opening: TranscriptEntry | null = persona.outbound ? { speaker: "patient", text: "Hello?", at: now() } : null;
 
   const { data, error } = await db
     .from("practice_calls")
@@ -163,10 +167,12 @@ export async function takeTurn(
     say = "Okay, I really have to go now. Thank you, bye!";
     endCall = true;
   } else {
+    const elapsed = (Date.now() - new Date(call.started_at).getTime()) / 1000;
     const result = await patientReply({
       system: call.persona.prompt,
       summary,
       recent: transcript.slice(windowStart(transcript, summarized)),
+      note: elapsed >= WRAP_UP_SECONDS && !endCall ? WRAP_UP_NOTE : undefined,
     });
     say = result.reply.say;
     usage = addUsage(usage, result.usage);
@@ -224,40 +230,54 @@ export async function finishCall(user: CurrentUser, id: string): Promise<{ resul
     await db.from("practice_calls").update({ status: "finished", finished_at: now() }).eq("id", id).eq("status", "in_progress");
   }
 
-  const ctx = await loadCallContext(call.office_id, db);
-  const { data: src } = await db.from("practice_calls").select("cadence_sources").eq("id", id).maybeSingle();
-  const sources = ((src as { cadence_sources: Record<string, CadenceSource> } | null)?.cadence_sources ?? {}) as Record<string, CadenceSource>;
-
   let grade: GradedCall;
   try {
-    grade = await gradeCall({ db, callType: call.call_type, persona: call.persona, transcript: call.transcript, ctx, sources, officeId: call.office_id });
+    grade = await gradeAndSave(db, call, { onlyIfUngraded: true });
   } catch (e) {
     console.error("Call grading failed:", aiErrorMessage(e));
     return fail("The feedback couldn't be written just now. Try again in a moment.", 502);
   }
+  return { result: grade.result };
+}
+
+// Grade a finished call from its transcript and save the result, checklist
+// and feedback (never the VFDA override). Used when a call ends and when VFDA
+// re-grades calls with new rules. Sends nothing: no emails, no Slack.
+export async function gradeAndSave(
+  db: Db,
+  call: Pick<CallRow, "id" | "va_id" | "office_id" | "call_type" | "roleplay" | "persona" | "transcript" | "usage">,
+  opts: { onlyIfUngraded: boolean; ctx?: CallContext },
+): Promise<GradedCall> {
+  const ctx = opts.ctx ?? (await loadCallContext(call.office_id, db));
+  const { data: src } = await db.from("practice_calls").select("cadence_sources").eq("id", call.id).maybeSingle();
+  const sources = ((src as { cadence_sources: Record<string, CadenceSource> } | null)?.cadence_sources ?? {}) as Record<string, CadenceSource>;
+
+  const grade = await gradeCall({ db, callType: call.call_type, persona: call.persona, transcript: call.transcript, ctx, sources, officeId: call.office_id });
 
   const usage: Usage = {
     ...call.usage,
-    opusInput: grade.usage.input,
-    opusOutput: grade.usage.output,
+    opusInput: (opts.onlyIfUngraded ? 0 : (call.usage?.opusInput ?? 0)) + grade.usage.input,
+    opusOutput: (opts.onlyIfUngraded ? 0 : (call.usage?.opusOutput ?? 0)) + grade.usage.output,
     ttsChars: call.transcript.filter((t) => t.speaker === "patient").reduce((n, t) => n + speechChars(t.text), 0),
   };
-  const { error } = await db
+  let q = db
     .from("practice_calls")
     .update({
       result: grade.result,
       checklist: grade.checklist,
-      feedback: { ...grade.feedback, critical_quote: grade.criticalQuote },
+      feedback: { ...grade.feedback, critical_quote: grade.criticalQuote, coverage: grade.coverage, grading_version: GRADING_VERSION },
       flags: grade.flags,
       usage,
     })
-    .eq("id", id)
-    .is("result", null);
-  if (error) return fail("The feedback couldn't be saved. Try again.", 500);
+    .eq("id", call.id)
+    .eq("status", "finished");
+  if (opts.onlyIfUngraded) q = q.is("result", null);
+  const { error } = await q;
+  if (error) throw new Error(`The feedback couldn't be saved: ${error.message}`);
   if (call.roleplay && grade.result === "passed") {
     await syncRoleplayProof(db, call.va_id, call.office_id).catch((e: unknown) => console.error("Roleplay proof sync failed:", e));
   }
-  return { result: grade.result };
+  return grade;
 }
 
 export async function abandonCall(user: CurrentUser, id: string): Promise<{ ok: true } | Fail> {

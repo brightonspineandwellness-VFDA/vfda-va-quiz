@@ -5,6 +5,7 @@ import { useState, useTransition } from "react";
 import { Button, Card, Notice } from "@/components/ui";
 import { saveCallSettings, setCallPracticeOffice } from "@/lib/call-practice/admin-actions";
 import type { CallPracticeSettings } from "@/lib/call-practice/access";
+import { CHALLENGE_LEVEL_LABELS, CHALLENGE_LEVELS, type ChallengeLevel } from "@/lib/call-practice/types";
 
 // VFDA: the global switch, the daily cap, who gets Call practice, and which
 // offices have it while it isn't on for every office.
@@ -59,6 +60,27 @@ export function CallSettings({ settings, offices }: { settings: CallPracticeSett
         <span className="font-medium">Calls per VA per day</span>
         <input id="cp-cap" type="number" min={1} max={100} className="w-24" value={s.dailyCap} onChange={(e) => setS({ ...s, dailyCap: Number(e.target.value) })} />
       </label>
+      <fieldset className="flex flex-col gap-1.5">
+        <legend className="font-medium">Challenge level</legend>
+        <p className="text-[0.9375rem] text-muted">
+          How hard the patient pushes back on challenging calls. The patient always comes around within 1-2 tries once the VA responds reasonably.
+        </p>
+        {CHALLENGE_LEVELS.map((l) => (
+          <label key={l} className="inline-flex items-center gap-2" htmlFor={`cp-level-${l}`}>
+            <input
+              id={`cp-level-${l}`}
+              type="radio"
+              name="cp-level"
+              checked={s.challengeLevel === l}
+              onChange={() => setS({ ...s, challengeLevel: l as ChallengeLevel })}
+            />
+            <span>
+              {CHALLENGE_LEVEL_LABELS[l]}
+              {l === "standard" && <span className="text-muted"> (default)</span>}
+            </span>
+          </label>
+        ))}
+      </fieldset>
       {error && (
         <Notice tone="danger" role="alert">
           {error}

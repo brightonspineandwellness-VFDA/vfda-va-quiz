@@ -1,7 +1,8 @@
 // One call's feedback, as the VA, their doctor and VFDA see it: the result
-// (or VFDA's override), what went well, what to try next, the phone
-// checklist, the cadence check with each rule's source, flags, and the
-// transcript. No scores.
+// (or VFDA's override), "Nice work on…", "Something to practice", "Review:
+// [card]", the key steps, the cadence check with each rule's source, flags,
+// and the transcript. No scores, except the share of key steps covered,
+// which only VFDA admins see (showCoverage).
 
 import { Badge, Card, Notice } from "@/components/ui";
 import type { CallFeedback, CallFlag, ChecklistLine } from "@/lib/call-practice/grade";
@@ -16,7 +17,7 @@ export type FeedbackCall = {
   override_note: string | null;
   overridden_at: string | null;
   checklist: ChecklistLine[] | null;
-  feedback: (CallFeedback & { critical_quote?: string | null }) | null;
+  feedback: (CallFeedback & { critical_quote?: string | null; coverage?: number | null; grading_version?: number }) | null;
   flags: CallFlag[] | null;
   transcript: TranscriptEntry[];
   started_at: string;
@@ -69,7 +70,17 @@ function Lines({ lines }: { lines: ChecklistLine[] }) {
   );
 }
 
-export function CallFeedbackView({ call, timeZone, audience }: { call: FeedbackCall; timeZone: string; audience: "va" | "staff" }) {
+export function CallFeedbackView({
+  call,
+  timeZone,
+  audience,
+  showCoverage = false,
+}: {
+  call: FeedbackCall;
+  timeZone: string;
+  audience: "va" | "staff";
+  showCoverage?: boolean;
+}) {
   const result = call.override_result ?? call.result;
   const phone = (call.checklist ?? []).filter((l) => l.kind === "phone");
   const cadence = (call.checklist ?? []).filter((l) => l.kind === "cadence" && l.status !== "not_applicable");
@@ -87,6 +98,10 @@ export function CallFeedbackView({ call, timeZone, audience }: { call: FeedbackC
             {RESULT_LABEL[result]}
           </Badge>
         )}
+        {showCoverage && typeof call.feedback?.coverage === "number" && (
+          <span>· {call.feedback.coverage}% of key steps covered (pass: 60%; VFDA only)</span>
+        )}
+        {showCoverage && call.feedback && (call.feedback.grading_version ?? 1) < 2 && <span>· graded with the old, stricter rules</span>}
       </div>
 
       {call.status === "abandoned" && <Notice tone="neutral">This call was closed before the end, so there&apos;s no feedback.</Notice>}
@@ -118,25 +133,34 @@ export function CallFeedbackView({ call, timeZone, audience }: { call: FeedbackC
 
       {call.feedback && (
         <div className="grid gap-4 md:grid-cols-2">
-          <Card title="What went well">
+          <Card title="Nice work on…">
             <ul className="list-disc space-y-1.5 pl-5">
               {call.feedback.went_well.map((t, i) => (
                 <li key={i}>{t}</li>
               ))}
             </ul>
           </Card>
-          <Card title="Try this next time">
-            <ul className="list-disc space-y-1.5 pl-5">
-              {call.feedback.try_next.map((t, i) => (
-                <li key={i}>{t}</li>
-              ))}
-            </ul>
+          <Card title="Something to practice">
+            {call.feedback.try_next.length ? (
+              <ul className="list-disc space-y-1.5 pl-5">
+                {call.feedback.try_next.map((t, i) => (
+                  <li key={i}>{t}</li>
+                ))}
+              </ul>
+            ) : (
+              <p>Nothing big this time. Keep it up!</p>
+            )}
+            {!!call.feedback.review?.length && (
+              <p>
+                <span className="font-medium">Review:</span> {call.feedback.review.join(", ")}
+              </p>
+            )}
           </Card>
         </div>
       )}
 
       {!!phone.length && (
-        <Card title="Phone checklist">
+        <Card title={call.call_type === "easy" || call.call_type === "challenging" ? "Key steps" : "Phone checklist"}>
           <Lines lines={phone} />
         </Card>
       )}

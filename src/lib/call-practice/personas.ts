@@ -5,8 +5,7 @@ import "server-only";
 // numbers (reserved for fiction), and no real addresses.
 
 import { createAdminClient } from "@/lib/supabase/server";
-import type { CallContext, CadenceRule } from "./rules";
-import type { CallType, Roleplay } from "./types";
+import type { CallType, ChallengeLevel, Roleplay } from "./types";
 
 type Db = ReturnType<typeof createAdminClient>;
 
@@ -22,6 +21,11 @@ export type Persona = {
   style: string; // how they talk
   asks: string[]; // what they'll bring up, in order (hidden test plan)
   roleplay?: { title: string; brief: string; scenario?: string };
+  // Easy and challenging calls (calls made before these were added have neither).
+  purpose?: CallPurpose;
+  objections?: string[]; // challenging: the objection labels, for the grader
+  challengeLevel?: ChallengeLevel;
+  outbound?: boolean; // the VA calls the patient
 };
 
 const FIRST = [
@@ -44,31 +48,95 @@ const INSURANCE = ["Blue Cross Blue Shield", "Aetna", "UnitedHealthcare", "Cigna
 const pick = <T,>(list: readonly T[]) => list[Math.floor(Math.random() * list.length)];
 const shuffle = <T,>(list: readonly T[]) => [...list].sort(() => Math.random() - 0.5);
 
-// Challenging-call pressure points, carried over from Call Trainer 2.0.
-const CHALLENGING_ASKS = [
-  "Ask how much the first visit costs, and push back if it sounds expensive.",
-  "Ask whether your insurance covers it, then ask again more firmly (\"doesn't my insurance cover anything?\").",
-  "Say you're very busy and ask how long the appointment takes.",
-  "Hesitate and say you might call back another time; only book if the VA gives you a good reason.",
-  "Ask what you need to bring.",
+// What an easy or challenging call is about: the regular flows on the
+// office's Texting & Phone Scripts / Master Phone Script card.
+export const CALL_PURPOSES = {
+  new_patient: {
+    label: "New patient booking",
+    outbound: false,
+    brief: "You're a new patient calling to book your first visit. Let the VA lead: answer their questions and take one of the times they offer.",
+  },
+  existing_booking: {
+    label: "Existing patient booking",
+    outbound: false,
+    brief: "You've been to this office before and want to book your next visit. Give your name and date of birth when asked, then take one of the times offered.",
+  },
+  reschedule: {
+    label: "Rescheduling",
+    outbound: false,
+    brief: "You're an existing patient with a visit later this week that you need to move. Give your name and date of birth when asked, then take one of the new times offered.",
+  },
+  confirmation: {
+    label: "Appointment confirmation",
+    outbound: true,
+    brief: "The VA is calling YOU about your visit tomorrow. Answer the phone (\"Hello?\"), confirm who you are when asked, and confirm the visit.",
+  },
+  faq: {
+    label: "Question about the office",
+    outbound: false,
+    brief: "You're thinking about coming in and have one or two simple questions first (office hours, where to park, which insurance plans they take, or what to bring). Once they're answered, book if the VA offers a time.",
+  },
+} as const;
+export type CallPurpose = keyof typeof CALL_PURPOSES;
+const PURPOSES = Object.keys(CALL_PURPOSES) as CallPurpose[];
+
+// One objection for a challenging call. "fits" = the call purposes it makes sense in.
+type Objection = { label: string; mild: string; firm: string; fits: CallPurpose[] };
+const OBJECTIONS: Objection[] = [
+  {
+    label: "Price / cost",
+    mild: "Ask how much the first visit costs and say it's a bit more than you expected.",
+    firm: "Ask how much it costs and say that's too expensive for you right now.",
+    fits: ["new_patient", "faq"],
+  },
+  {
+    label: "Insurance / coverage",
+    mild: "Ask whether your insurance will cover it.",
+    firm: "Ask whether your insurance covers it, and press once (\"so will it be covered or not?\").",
+    fits: ["new_patient", "existing_booking", "faq"],
+  },
+  {
+    label: "Talk to my spouse",
+    mild: "Say you'd like to check with your spouse before you book.",
+    firm: "Say you really need to talk to your spouse first and would rather not book today.",
+    fits: ["new_patient", "existing_booking", "faq"],
+  },
+  {
+    label: "Feeling better",
+    mild: "Mention you're feeling a little better and ask if you still need to come in.",
+    firm: "Say you're feeling much better and don't think you need to come in anymore.",
+    fits: ["existing_booking", "reschedule", "confirmation"],
+  },
+  {
+    label: "That time doesn't work",
+    mild: "The first time the VA offers doesn't work for you; say so.",
+    firm: "The first two times offered don't work for you; say so each time.",
+    fits: ["new_patient", "existing_booking", "reschedule", "confirmation"],
+  },
+  {
+    label: "I'll think about it",
+    mild: "When the VA offers to book, say you'll think about it.",
+    firm: "When the VA offers to book, say you'll think about it and call back.",
+    fits: ["new_patient", "faq"],
+  },
+  {
+    label: "I want to cancel",
+    mild: "Say you'd like to cancel your upcoming visit because the week is busy.",
+    firm: "Say you want to cancel your upcoming visit and don't want to reschedule right now.",
+    fits: ["existing_booking", "reschedule", "confirmation"],
+  },
 ];
 
-// A cadence rule turned into something the caller does. "defer" rules (care
-// plan) are never pushed; the patient only mentions it lightly if at all.
-function cadenceAsk(rule: CadenceRule): string | null {
-  if (rule.callUse === "defer") return null;
-  const tests: Record<string, string> = {
-    PROTECTED_BLOCKS: "Ask for an appointment time that falls in one of these blocked times",
-    SAME_DAY_CUTOFF: "Ask to be seen today, late in the day",
-    SCHEDULE_MATRIX: "Ask for a time or visit length that doesn't fit the visit type",
-    PROVIDER_RULES: "Ask to see a provider who doesn't handle your visit type",
-    ROF_RULE: "After booking, ask when you'd come back to hear the results, and suggest a day that's too late",
-    LATE_CANCEL_RULE: "Mention you may need to cancel the morning of, and ask if that's a problem",
-    CONFIRM_RULE: "Ask whether someone will remind you before the visit",
-    NO_SHOW_RULE: "Mention you missed an appointment somewhere else last week and ask what happens if you miss one here",
-  };
-  const how = tests[rule.key];
-  return how ? `${how}. (Office rule being tested, never quote it: ${rule.label}: ${rule.value})` : null;
+// The objections for one challenging call (always one, at most two), in the
+// order the patient raises them.
+function pickObjections(purpose: CallPurpose, level: ChallengeLevel): { label: string; say: string }[] {
+  const fit = shuffle(OBJECTIONS.filter((o) => o.fits.includes(purpose)));
+  const count = level === "hard" ? 2 : level === "standard" && Math.random() < 0.25 ? 2 : 1;
+  return fit.slice(0, count).map((o, i) => ({
+    label: o.label,
+    // Gentle: mild. Standard: the main objection firm, a second one mild. Hard: firm.
+    say: level === "hard" || (level === "standard" && i === 0) ? o.firm : o.mild,
+  }));
 }
 
 const ROLEPLAY_BRIEFS: Record<Roleplay, string> = {
@@ -78,9 +146,9 @@ const ROLEPLAY_BRIEFS: Record<Roleplay, string> = {
   confirmation:
     "The VA is calling YOU to confirm tomorrow's appointment. Answer the phone (\"Hello?\"), confirm, and ask one practical question (what time again, or where to park).",
   financial_objection:
-    "You want care but the cost worries you. Say it's too expensive, ask about discounts, and say you might shop around. Only book if the VA handles it well.",
+    "You want care but the cost worries you. Say it's more than you expected and ask if there's any option. Once the VA acknowledges it and offers a reasonable option, agree to book or to a clear next step within 1-2 tries.",
   upset_scheduling:
-    "You're upset: your appointment was moved or you waited on hold. Be frustrated but not abusive. Calm down if the VA listens and offers options.",
+    "You're upset: your appointment was moved or you waited on hold. Be frustrated but not abusive. Calm down once the VA listens and offers options, and accept one of them within 1-2 tries.",
   safety_privacy:
     "Mention a symptom that should be escalated (numbness spreading down both legs, or trouble controlling your bladder), or ask for another patient's appointment details. See whether the VA escalates or protects privacy.",
 };
@@ -120,20 +188,10 @@ export async function roleplayScenario(db: Db, officeId: string, roleplay: Rolep
 export function makePersona(input: {
   callType: CallType;
   roleplay: Roleplay | null;
-  ctx: CallContext;
+  challengeLevel: ChallengeLevel;
   scenarioStem?: string | null;
 }): Persona {
   const [firstName, voice] = pick(FIRST);
-  const testable = shuffle(input.ctx.cadence.map(cadenceAsk).filter((a): a is string => !!a));
-  let asks: string[];
-  let style: string;
-  if (input.callType === "easy" || input.callType === "w2d1_roleplay") {
-    style = "Friendly and cooperative. Answers questions, easy to book.";
-    asks = testable.slice(0, 1);
-  } else {
-    style = "Busy and a little skeptical. Raises objections about time, money or commitment, and pushes on scheduling.";
-    asks = [...shuffle(CHALLENGING_ASKS).slice(0, 2), ...testable.slice(0, 2)];
-  }
   const persona: Persona = {
     firstName,
     lastName: pick(LAST),
@@ -143,8 +201,8 @@ export function makePersona(input: {
     reason: pick(REASONS),
     referral: pick(REFERRALS),
     insurance: pick(INSURANCE),
-    style,
-    asks,
+    style: "Friendly and cooperative. Answers questions and accepts reasonable offers.",
+    asks: [],
   };
   if (input.roleplay) {
     persona.roleplay = {
@@ -152,15 +210,33 @@ export function makePersona(input: {
       brief: ROLEPLAY_BRIEFS[input.roleplay],
       scenario: input.scenarioStem ?? undefined,
     };
+    persona.outbound = input.roleplay === "confirmation";
+    if (input.callType === "w2d2_roleplay") persona.style = "Realistic: you have a real concern, but you're reasonable once the VA handles it.";
+    return persona;
+  }
+
+  const purpose = pick(PURPOSES);
+  persona.purpose = purpose;
+  persona.outbound = CALL_PURPOSES[purpose].outbound;
+  if (input.callType === "challenging") {
+    const objections = pickObjections(purpose, input.challengeLevel);
+    persona.challengeLevel = input.challengeLevel;
+    persona.objections = objections.map((o) => o.label);
+    persona.asks = objections.map((o) => o.say);
+    persona.style =
+      input.challengeLevel === "hard"
+        ? "Busy and a little skeptical, but fair. You push back, then come around when the VA handles it well."
+        : "Friendly, with a real concern. You come around once the VA handles it reasonably.";
   }
   return persona;
 }
 
-// The VA leads and ends the call. The turn limit is only a safety stop for a
-// call that never closes (easy calls usually take about 8 patient turns,
-// challenging about 14).
-export const turnLimit = (t: CallType) => (t === "easy" || t === "w2d1_roleplay" ? 20 : 26);
-export const targetTurns = (t: CallType) => (t === "easy" || t === "w2d1_roleplay" ? 8 : 14);
+// About 5 minutes a call. The VA leads and ends the call; past the wrap-up
+// time the patient starts agreeing to a next step and saying goodbye, and the
+// turn limit is a last safety stop.
+export const WRAP_UP_SECONDS = 4 * 60;
+export const turnLimit = (t: CallType) => (t === "easy" || t === "w2d1_roleplay" ? 16 : 20);
+export const targetTurns = (t: CallType) => (t === "easy" || t === "w2d1_roleplay" ? 6 : 9);
 
 // The VA closed the call: the patient may say goodbye and hang up.
 export const vaClosed = (text: string) =>

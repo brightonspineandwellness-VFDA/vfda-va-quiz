@@ -241,6 +241,23 @@ export function CallScreen({ callType, roleplay, title }: { callType: CallType; 
     }
   }, [router]);
 
+  // The VA can always end the call. It's graded on what was said; with
+  // nothing said yet there's nothing to grade, so it just hangs up.
+  async function hangUp() {
+    if (lines.some((l) => l.speaker === "va")) return finish();
+    const id = callIdRef.current;
+    recRef.current?.abort();
+    audioRef.current?.pause();
+    callIdRef.current = null;
+    setCallId(null);
+    setPersona(null);
+    setLines([]);
+    setInterim("");
+    setSeconds(0);
+    setPhase("ready");
+    if (id) await post(`/api/calls/${id}/abandon`).catch(() => {});
+  }
+
   const speak = useCallback(
     async (index: number, endCall: boolean) => {
       const id = callIdRef.current;
@@ -307,6 +324,8 @@ export function CallScreen({ callType, roleplay, title }: { callType: CallType; 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text }),
       });
+      // The VA pressed End call while the patient was answering.
+      if (finishedRef.current || callIdRef.current !== id) return;
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(data.error ?? "That didn't go through. Try again.");
@@ -328,6 +347,7 @@ export function CallScreen({ callType, roleplay, title }: { callType: CallType; 
         else setPhase("idle");
       }
     } catch (e) {
+      if (finishedRef.current || callIdRef.current !== id) return;
       setLines((l) => l.slice(0, -1));
       setError(e instanceof Error ? e.message : "That didn't go through. Try again.");
       setPhase("idle");
@@ -458,7 +478,7 @@ export function CallScreen({ callType, roleplay, title }: { callType: CallType; 
 
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
-      <Card title={title} description={persona ? `Caller: ${persona.firstName} (AI patient)` : undefined} actions={live ? <span className="tabular-nums text-muted">{time}</span> : undefined}>
+      <Card title={title} description={persona ? (persona.task ?? `Caller: ${persona.firstName} (AI patient)`) : undefined} actions={live ? <span className="tabular-nums text-muted">{time}</span> : undefined}>
         <Notice tone="warning" role="note">
           Never use real patient names, birthdays or phone numbers.
         </Notice>
@@ -512,8 +532,8 @@ export function CallScreen({ callType, roleplay, title }: { callType: CallType; 
               >
                 {phase === "listening" ? "Listening… let go to send" : "Hold to talk"}
               </Button>
-              <Button variant="secondary" onClick={finish} disabled={phase === "ending" || lines.length < 2}>
-                End call and get feedback
+              <Button variant="secondary" onClick={hangUp} disabled={phase === "ending"}>
+                End call
               </Button>
             </>
           )}
@@ -524,7 +544,7 @@ export function CallScreen({ callType, roleplay, title }: { callType: CallType; 
           <li>Answer with your office&apos;s greeting.</li>
           <li>Speak, then let go of the button. The patient answers out loud.</li>
           <li>Book the way your office books. Care plans are explained at the visit.</li>
-          <li>Say goodbye to end the call, or press End call.</li>
+          <li>Calls take about 5 minutes. Say goodbye to end the call, or press End call any time: you get feedback on what was said.</li>
         </ul>
         {left !== null && <p className="text-sm text-muted">{left} practice calls left today.</p>}
       </Card>

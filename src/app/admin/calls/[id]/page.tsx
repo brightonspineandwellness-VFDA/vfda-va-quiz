@@ -45,7 +45,7 @@ async function AdminCall({ params }: { params: Promise<{ id: string }> }) {
       <p className="font-medium">
         {v?.full_name || v?.email || "VA"} · {o?.name}
       </p>
-      <CallFeedbackView call={row} timeZone={zoneOf(o?.time_zone)} audience="staff" />
+      <CallFeedbackView call={row} timeZone={zoneOf(o?.time_zone)} audience="staff" showCoverage />
       {row.status === "finished" && <OverrideCall id={id} current={row.override_result} />}
     </>
   );

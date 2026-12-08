@@ -197,6 +197,12 @@ const PHASES = [
     title: "Call practice reports (new table only: one report per 10 practice calls)",
     after: "call-practice.sql",
   },
+  {
+    name: "call-leniency",
+    starts: "20261208120000",
+    title: "Call practice challenge level (one new settings column)",
+    after: "call-reports.sql",
+  },
 ];
 
 const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();

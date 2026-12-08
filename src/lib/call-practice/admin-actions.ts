@@ -9,6 +9,8 @@ import { getCurrentUser } from "@/lib/auth";
 import type { ActionResult } from "@/lib/interview-actions";
 import { createAdminClient, createSessionClient } from "@/lib/supabase/server";
 import { syncRoleplayProof } from "./proof";
+import { regradeBatch, type RegradeBatch } from "./regrade";
+import { CHALLENGE_LEVELS, type ChallengeLevel } from "./types";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const fail = (error: string) => ({ ok: false, error }) as const;
@@ -51,11 +53,13 @@ export async function saveCallSettings(input: {
   dailyCap: number;
   allOffices: boolean;
   requirePhonesRole: boolean;
+  challengeLevel: ChallengeLevel;
 }): Promise<ActionResult> {
   const user = await admin();
   if (!user) return fail("VFDA admins only.");
   const cap = Math.round(Number(input.dailyCap));
   if (!Number.isFinite(cap) || cap < 1 || cap > 100) return fail("The daily cap must be between 1 and 100.");
+  if (!CHALLENGE_LEVELS.includes(input.challengeLevel)) return fail("Pick a challenge level.");
   const supabase = await createSessionClient();
   const { error } = await supabase
     .from("call_practice_settings")
@@ -65,8 +69,12 @@ export async function saveCallSettings(input: {
       daily_cap: cap,
       all_offices: !!input.allOffices,
       require_phones_role: !!input.requirePhonesRole,
+      challenge_level: input.challengeLevel,
       updated_by: user.id,
     });
+  if (error?.message.includes("challenge_level")) {
+    return fail("The challenge level needs a database update first: run supabase/call-leniency.sql in the Supabase SQL Editor.");
+  }
   return error ? fail(error.message) : { ok: true, data: null };
 }
 
@@ -79,4 +87,18 @@ export async function setCallPracticeOffice(officeId: string, on: boolean): Prom
     ? await supabase.from("call_practice_offices").upsert({ office_id: officeId, enabled_by: user.id })
     : await supabase.from("call_practice_offices").delete().eq("office_id", officeId);
   return error ? fail(error.message) : { ok: true, data: null };
+}
+
+// "Re-grade calls with new rules": one small batch of finished calls (one VA,
+// or every VA when vaId is null) re-scored from their transcripts. The admin
+// screen calls this again until nothing is left. Sends no emails.
+export async function regradeCalls(vaId: string | null, skip: string[]): Promise<ActionResult<RegradeBatch>> {
+  const user = await admin();
+  if (!user) return fail("VFDA admins only.");
+  if ((vaId !== null && !UUID.test(vaId)) || !Array.isArray(skip) || skip.some((id) => !UUID.test(id))) return fail("Invalid request.");
+  try {
+    return { ok: true, data: await regradeBatch(vaId, skip) };
+  } catch (e) {
+    return fail(e instanceof Error ? e.message : "Re-grading failed. Try again.");
+  }
 }

@@ -8,7 +8,7 @@ import { Loading, SignedInPage } from "@/components/signed-in-page";
 import { Badge, ButtonLink, Card, EmptyState, linkClass, Notice, PageHeader, ProgressBar, Table, td, th } from "@/components/ui";
 import { requireRole } from "@/lib/auth";
 import { ACCESS_MESSAGES, callAccess, callsStartedToday } from "@/lib/call-practice/access";
-import { effectiveResult, GOAL, loadCallsFor, passRateText, summarize, type Bucket } from "@/lib/call-practice/progress";
+import { effectiveResult, GOAL, loadCallsFor, summarize, type Bucket } from "@/lib/call-practice/progress";
 import { ROLEPLAY_TITLES, ROLEPLAYS, type Roleplay } from "@/lib/call-practice/types";
 import { createAdminClient } from "@/lib/supabase/server";
 
@@ -34,7 +34,7 @@ function Goal({ title, bucket, type, about }: { title: string; bucket: Bucket; t
         <span className="text-2xl font-semibold tabular-nums">
           {Math.min(bucket.finished, GOAL)} <span className="text-base font-normal text-muted">of {GOAL}</span>
         </span>
-        <span className="text-muted">{passRateText(bucket)}</span>
+        {bucket.passed > 0 && <span className="text-muted">{bucket.passed} passed</span>}
         {bucket.finished > GOAL && <span className="text-muted">({bucket.finished} calls in all)</span>}
       </p>
       <ProgressBar value={Math.min(bucket.finished, GOAL)} max={GOAL} label={`${title}: ${bucket.finished} of ${GOAL}`} />
@@ -96,12 +96,12 @@ async function CallPractice() {
         </p>
       )}
       <div className="grid gap-4 md:grid-cols-2">
-        <Goal title="Easy calls" bucket={p.easy} type="easy" about="Friendly callers: booking, rescheduling, confirmations and quick questions. W2D1 roleplays count here." />
+        <Goal title="Easy calls" bucket={p.easy} type="easy" about="Your office's regular phone script with a friendly caller: new patient or existing patient booking, rescheduling, confirmations and quick questions. W2D1 roleplays count here." />
         <Goal
           title="Challenging calls"
           bucket={p.challenging}
           type="challenging"
-          about="Price and insurance questions, objections, busy or upset callers, scheduling pushback. W2D2 roleplays count here."
+          about="The same script, plus one objection (like price, insurance, “I need to talk to my spouse” or “that time doesn’t work”). Acknowledge it, offer an option, and the caller comes around. W2D2 roleplays count here."
         />
       </div>
 

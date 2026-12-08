@@ -48,9 +48,19 @@ export type CallContext = {
   doctorName: string | null;
   scripts: Record<string, string>; // key -> text (only keys the office has)
   cadence: CadenceRule[];
+  // The office's cards its phone scripts and cadence rules came from, by
+  // name ("Master Phone Script"), for the "Review:" line in call feedback.
+  cards: string[];
 };
 
-type RuleRow = { rule_slot_key: string; rule: unknown; source: string; effective_date: string; updated_at: string };
+type RuleRow = {
+  rule_slot_key: string;
+  rule: unknown;
+  source: string;
+  source_document_id: string | null;
+  effective_date: string;
+  updated_at: string;
+};
 
 function must<T>(r: { data: T; error: { message: string } | null }): T {
   if (r.error) throw new Error(r.error.message);
@@ -86,7 +96,7 @@ export async function loadCallContext(officeId: string, db: Db = createAdminClie
   const rules = (must(
     await db
       .from("office_rules")
-      .select("rule_slot_key, rule, source, effective_date, updated_at")
+      .select("rule_slot_key, rule, source, source_document_id, effective_date, updated_at")
       .eq("office_id", officeId)
       .eq("status", "accepted")
       .in("rule_slot_key", keys),
@@ -112,8 +122,34 @@ export async function loadCallContext(officeId: string, db: Db = createAdminClie
     };
   });
 
-  return { officeName: officeRow.name, doctorName: officeRow.doctor_name, scripts, cadence };
+  const docIds = [
+    ...new Set(
+      [...byKey.values()]
+        .filter((r) => r.source !== "vfda_default" && (r.rule_slot_key in scripts || cadence.some((c) => c.key === r.rule_slot_key && c.source === "office")))
+        .map((r) => r.source_document_id)
+        .filter((id): id is string => !!id),
+    ),
+  ];
+  const docs = docIds.length
+    ? (((await db.from("office_documents").select("id, file_name").in("id", docIds)).data ?? []) as { id: string; file_name: string }[])
+    : [];
+  const cards = [...new Set(docs.map((d) => cardName(d.file_name)).filter(Boolean))].sort();
+
+  return { officeName: officeRow.name, doctorName: officeRow.doctor_name, scripts, cadence, cards };
 }
+
+// A card's file name as people say it:
+//   "Master_Phone_Script (1).docx.pdf"            -> "Master Phone Script"
+//   "HOW TO_ MANAGE PATIENT SCHEDULE on TL _ Trello.pdf" -> "HOW TO: MANAGE PATIENT SCHEDULE"
+export const cardName = (fileName: string) =>
+  fileName
+    .replace(/(\.[a-z0-9]{2,4})+$/i, "")
+    .replace(/\s+on\s+[A-Z]{1,4}\s*_?\s*Trello$/i, "")
+    .replace(/\s*\(\d+\)$/, "")
+    .replace(/_ /g, ": ")
+    .replace(/_+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 
 export const cadenceSources = (ctx: CallContext): Record<string, CadenceSource> =>
   Object.fromEntries(ctx.cadence.map((c) => [c.key, c.source]));
