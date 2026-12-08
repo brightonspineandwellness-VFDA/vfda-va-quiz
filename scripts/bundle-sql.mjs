@@ -203,6 +203,12 @@ const PHASES = [
     title: "Call practice challenge level (one new settings column)",
     after: "call-reports.sql",
   },
+  {
+    name: "call-objections",
+    starts: "20261208130000",
+    title: "Call practice objection list (new tables only: each office's objections from its phone scripts)",
+    after: "call-leniency.sql",
+  },
 ];
 
 const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();

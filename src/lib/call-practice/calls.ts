@@ -4,6 +4,7 @@ import "server-only";
 // service role after checking the signed-in VA owns the call; the browser
 // never writes practice_calls directly (no RLS insert/update for VAs).
 
+import { after } from "next/server";
 import { aiErrorMessage } from "@/lib/ai";
 import type { CurrentUser } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/server";
@@ -11,7 +12,8 @@ import { ACCESS_MESSAGES, callAccess, callsStartedToday } from "./access";
 import { gradeCall, type GradedCall } from "./grade";
 import { syncRoleplayProof } from "./proof";
 import { speechChars } from "./tts";
-import { makePersona, roleplayScenario, targetTurns, turnLimit, vaClosed, WRAP_UP_SECONDS, type Persona } from "./personas";
+import { extractObjections, loadObjectionStatus, objectionsForCall } from "./objections";
+import { makePersona, objectionCount, roleplayScenario, targetTurns, turnLimit, vaClosed, WRAP_UP_SECONDS, type Persona } from "./personas";
 import { foldSummary, needsFold, patientReply, patientSystemPrompt, windowStart, WRAP_UP_NOTE, type TurnUsage } from "./patient";
 import { cadenceSources, loadCallContext, type CallContext } from "./rules";
 import { CALL_TYPES, GRADING_VERSION, isRoleplayFor, type CadenceSource, type CallType, type PublicPersona, type Roleplay, type TranscriptEntry } from "./types";
@@ -107,7 +109,19 @@ export async function startCall(
 
   const ctx = await loadCallContext(access.officeId, db);
   const scenario = roleplay ? await roleplayScenario(db, access.officeId, roleplay) : null;
-  const persona = makePersona({ callType, roleplay, challengeLevel: access.settings.challengeLevel, scenarioStem: scenario?.stem });
+  // Challenging: the office's own objections, the ones this VA has practiced least.
+  const level = access.settings.challengeLevel;
+  const count = objectionCount(level);
+  const officeObjections = callType === "challenging" ? await objectionsForCall(db, access.officeId, user.id, count) : [];
+  if (callType === "challenging" && !officeObjections.length) {
+    // Scripts never read (an office set up before the objection list): read
+    // them after this call starts, so the next call can use them.
+    const status = await loadObjectionStatus(db, access.officeId);
+    if (!status?.readAt) {
+      after(() => extractObjections(access.officeId).then((r) => "error" in r && console.error("Objection list not read:", r.error)));
+    }
+  }
+  const persona = makePersona({ callType, roleplay, challengeLevel: level, scenarioStem: scenario?.stem, officeObjections, objectionCount: count });
   const prompt = patientSystemPrompt({ ctx, persona, callType, targetTurns: targetTurns(callType) });
   const stored: StoredPersona = { ...persona, prompt, scenarioCode: scenario?.code };
 

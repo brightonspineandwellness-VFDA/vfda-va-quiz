@@ -9,6 +9,7 @@ import { getCurrentUser } from "@/lib/auth";
 import type { ActionResult } from "@/lib/interview-actions";
 import { createAdminClient, createSessionClient } from "@/lib/supabase/server";
 import { syncRoleplayProof } from "./proof";
+import { extractObjections } from "./objections";
 import { regradeBatch, type RegradeBatch } from "./regrade";
 import { CHALLENGE_LEVELS, type ChallengeLevel } from "./types";
 
@@ -101,4 +102,55 @@ export async function regradeCalls(vaId: string | null, skip: string[]): Promise
   } catch (e) {
     return fail(e instanceof Error ? e.message : "Re-grading failed. Try again.");
   }
+}
+
+// ---------------------------------------------------------------------------
+// The office's objection list (src/lib/call-practice/objections.ts)
+// ---------------------------------------------------------------------------
+
+const clean = (s: unknown, max: number) => (typeof s === "string" ? s.replace(/\s+/g, " ").trim().slice(0, max) : "");
+
+// Edit an item (it then stays as VFDA wrote it when the scripts are re-read),
+// or add one (id null).
+export async function saveObjection(input: { id: string | null; officeId: string; objection: string; answer: string }): Promise<ActionResult> {
+  const user = await admin();
+  if (!user) return fail("VFDA admins only.");
+  if (!UUID.test(input.officeId) || (input.id !== null && !UUID.test(input.id))) return fail("Invalid request.");
+  const objection = clean(input.objection, 500);
+  const answer = clean(input.answer, 2000);
+  if (!objection) return fail("Write what the patient says.");
+  const supabase = await createSessionClient();
+  const now = new Date().toISOString();
+  const { error } = input.id
+    ? await supabase
+        .from("office_call_objections")
+        .update({ objection, answer, edited_by: user.id, edited_at: now })
+        .eq("id", input.id)
+        .eq("office_id", input.officeId)
+    : await supabase
+        .from("office_call_objections")
+        .insert({ office_id: input.officeId, objection, answer, origin: "vfda", edited_by: user.id, edited_at: now, position: 1000 });
+  return error ? fail(error.message) : { ok: true, data: null };
+}
+
+// Remove (hidden, and not added back when the scripts are re-read) or restore.
+export async function setObjectionRemoved(id: string, removed: boolean): Promise<ActionResult> {
+  const user = await admin();
+  if (!user) return fail("VFDA admins only.");
+  if (!UUID.test(id)) return fail("Invalid request.");
+  const supabase = await createSessionClient();
+  const { error } = await supabase
+    .from("office_call_objections")
+    .update({ removed_at: removed ? new Date().toISOString() : null, edited_by: user.id })
+    .eq("id", id);
+  return error ? fail(error.message) : { ok: true, data: null };
+}
+
+// Read the office's phone scripts again now (keeps VFDA's edits).
+export async function rereadObjections(officeId: string): Promise<ActionResult<{ found: number }>> {
+  const user = await admin();
+  if (!user) return fail("VFDA admins only.");
+  if (!UUID.test(officeId)) return fail("Invalid request.");
+  const r = await extractObjections(officeId);
+  return "error" in r ? fail(r.error) : { ok: true, data: r };
 }

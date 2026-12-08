@@ -22,7 +22,7 @@ export type FeedbackCall = {
   transcript: TranscriptEntry[];
   started_at: string;
   finished_at: string | null;
-  persona: { firstName?: string } | null;
+  persona: { firstName?: string; objectionSource?: "office" | "vfda_standard"; objections?: string[] } | null;
 };
 
 export const FEEDBACK_COLUMNS =
@@ -31,8 +31,13 @@ export const FEEDBACK_COLUMNS =
 export const RESULT_LABEL = { passed: "Passed", practice_again: "Practice again" } as const;
 export const resultTone = (r: "passed" | "practice_again") => (r === "passed" ? "success" : "warning");
 
-export function callTitle(c: Pick<FeedbackCall, "call_type" | "roleplay">) {
-  return c.roleplay ? `${CALL_TYPE_LABELS[c.call_type]}: ${ROLEPLAY_TITLES[c.roleplay]}` : CALL_TYPE_LABELS[c.call_type];
+// A challenging call that used VFDA's standard objections (the office's
+// scripts have none) says so.
+export function callTitle(
+  c: Pick<FeedbackCall, "call_type" | "roleplay"> & { persona?: { objectionSource?: string } | null; objection_source?: string | null },
+) {
+  const base = c.roleplay ? `${CALL_TYPE_LABELS[c.call_type]}: ${ROLEPLAY_TITLES[c.roleplay]}` : CALL_TYPE_LABELS[c.call_type];
+  return (c.objection_source ?? c.persona?.objectionSource) === "vfda_standard" ? `${base} (VFDA standard objection)` : base;
 }
 
 export function callLength(c: Pick<FeedbackCall, "started_at" | "finished_at">) {
@@ -104,7 +109,12 @@ export function CallFeedbackView({
         {showCoverage && call.feedback && (call.feedback.grading_version ?? 1) < 2 && <span>· graded with the old, stricter rules</span>}
       </div>
 
-      {call.status === "abandoned" && <Notice tone="neutral">This call was closed before the end, so there&apos;s no feedback.</Notice>}
+      {call.call_type === "challenging" && !!call.persona?.objections?.length && (
+        <p className="text-[0.9375rem]">
+          <span className="font-medium">Objection practiced:</span> {call.persona.objections.join("; ")}
+        </p>
+      )}
+      {call.status === "abandoned" &&<Notice tone="neutral">This call was closed before the end, so there&apos;s no feedback.</Notice>}
       {call.status === "finished" && !call.result && (
         <Notice tone="info">The feedback for this call isn&apos;t ready. {you ? "Open the call again in a moment." : ""}</Notice>
       )}

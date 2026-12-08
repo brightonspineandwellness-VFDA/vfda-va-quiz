@@ -39,6 +39,7 @@ import {
 import { officeReportPdf } from "@/lib/office-report-pdf";
 import { appUrl, officeDoctors, postSlack, sendEmail, tryTwice, vfdaEmails } from "@/lib/reports";
 import { placeholderValues, ruleText, type DerivedPlaceholder } from "@/lib/scenario-build";
+import { loadObjectionStatus, scriptsHaveNoObjections } from "@/lib/call-practice/objections";
 import { createAdminClient } from "@/lib/supabase/server";
 
 type Db = ReturnType<typeof createAdminClient>;
@@ -308,6 +309,31 @@ export async function buildOfficeReport(db: Db, officeId: string): Promise<Offic
     } catch (e) {
       console.error("Coaching points not written by Claude", officeId, e);
     }
+  }
+  // Call practice: phone scripts read with no objection handling at all.
+  const objectionStatus = await loadObjectionStatus(db, officeId);
+  if (scriptsHaveNoObjections(objectionStatus)) {
+    findings.missing = [
+      ...findings.missing,
+      {
+        workflow: null,
+        name: "Phone scripts",
+        items: [
+          {
+            id: "call:no-objections",
+            kind: "missing",
+            workflow: null,
+            workflowName: "Phone scripts",
+            label: "No objection handling in phone scripts.",
+            vfda: "Phone scripts include the office's answers to common objections (cost, insurance, \"I'll think about it\"). Until they do, challenging practice calls use VFDA's standard objections.",
+            office: null,
+            quotes: [],
+            note: objectionStatus?.cards.length ? `Read: ${objectionStatus.cards.join(", ")}.` : "No phone script card was found.",
+            safety: false,
+          },
+        ],
+      },
+    ];
   }
   return {
     officeName: inputs.officeName,

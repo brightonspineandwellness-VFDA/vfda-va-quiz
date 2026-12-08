@@ -2,12 +2,14 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { CallProgress } from "@/components/calls/call-progress";
 import { CallSettings } from "@/components/calls/call-settings";
+import { ObjectionList, type ObjectionItem } from "@/components/calls/objection-list";
 import { RegradeCalls } from "@/components/calls/regrade-calls";
 import { Loading, SignedInPage } from "@/components/signed-in-page";
 import { linkClass, PageHeader } from "@/components/ui";
 import { requireRole } from "@/lib/auth";
 import { loadCallSettings } from "@/lib/call-practice/access";
 import { loadCallsFor } from "@/lib/call-practice/progress";
+import { loadObjections, loadObjectionStatus } from "@/lib/call-practice/objections";
 import { regradeCount } from "@/lib/call-practice/regrade";
 import { loadReportsFor } from "@/lib/call-practice/report";
 import { createAdminClient } from "@/lib/supabase/server";
@@ -51,10 +53,12 @@ async function AdminCalls({ searchParams }: { searchParams: Promise<Record<strin
     .map((v) => ({ id: v.id, name: v.full_name || v.email, officeName: officeName.get(v.office_id!) ?? "" }));
   const allVas = vas;
   if (typeof va === "string" && vas.some((v) => v.id === va)) vas = vas.filter((v) => v.id === va);
-  const [calls, reports, pending] = await Promise.all([
+  const [calls, reports, pending, objections, objectionStatus] = await Promise.all([
     loadCallsFor(db, { vaIds: vas.map((v) => v.id) }),
     loadReportsFor(db, { vaIds: vas.map((v) => v.id) }),
     regradeCount(null, db).catch(() => 0),
+    officeId ? loadObjections(db, officeId) : null,
+    officeId ? loadObjectionStatus(db, officeId) : null,
   ]);
 
   return (
@@ -73,6 +77,17 @@ async function AdminCalls({ searchParams }: { searchParams: Promise<Record<strin
             </Link>
           ))}
       </nav>
+      {officeId && (
+        <ObjectionList
+          officeId={officeId}
+          officeName={officeName.get(officeId) ?? ""}
+          items={(objections ?? []) as ObjectionItem[]}
+          status={objectionStatus}
+          ready={objections !== null}
+          timeZone={DEFAULT_TIME_ZONE}
+        />
+      )}
+      {!officeId && <p className="text-[0.9375rem] text-muted">Pick an office above to see and edit its objection list for challenging calls.</p>}
       <CallProgress vas={vas} calls={calls} timeZone={DEFAULT_TIME_ZONE} linkBase="/admin/calls" showOffice reports={reports} />
     </>
   );

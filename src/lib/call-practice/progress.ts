@@ -23,11 +23,13 @@ export type CallSummaryRow = {
   result: "passed" | "practice_again" | null;
   override_result: "passed" | "practice_again" | null;
   flags: unknown[];
+  objection_source?: string | null; // challenging: "office" or "vfda_standard"
   started_at: string;
   finished_at: string | null;
 };
 
-export const SUMMARY_COLUMNS = "id, va_id, office_id, call_type, roleplay, status, result, override_result, flags, started_at, finished_at";
+export const SUMMARY_COLUMNS =
+  "id, va_id, office_id, call_type, roleplay, status, result, override_result, flags, objection_source:persona->>objectionSource, started_at, finished_at";
 
 export const effectiveResult = (c: Pick<CallSummaryRow, "result" | "override_result">) => c.override_result ?? c.result;
 

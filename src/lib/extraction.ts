@@ -30,6 +30,7 @@ import {
 import { profileFromAnswers, type Answer, type InterviewQuestion } from "@/lib/interview";
 import { applyMustAskFallbacks } from "@/lib/must-ask";
 import { extractExtraWorkflows } from "@/lib/extra-workflows";
+import { extractObjections } from "@/lib/call-practice/objections";
 import { reportIfDue } from "@/lib/office-reports";
 import { createAdminClient } from "@/lib/supabase/server";
 
@@ -231,6 +232,10 @@ export async function runExtraction(officeId: string) {
     await applyMustAskFallbacks(officeId).catch((e) => console.error("Must-ask defaults not set", officeId, e));
     // Extra cards (mapped to the gray card day): their workflows, for VFDA to approve.
     await extractExtraWorkflows(officeId).catch((e) => console.error("Extra card workflows not read", officeId, e));
+    // Call practice objection list: re-read from the phone scripts (VFDA's edits stay).
+    await extractObjections(officeId)
+      .then((r) => "error" in r && console.error("Call objection list not read", officeId, r.error))
+      .catch((e) => console.error("Call objection list not read", officeId, e));
     // A re-import with nothing for VFDA to review: the gap report is due now.
     await reportIfDue(officeId).catch((e) => console.error("Office SOP gap report not written", officeId, e));
   } catch (e) {

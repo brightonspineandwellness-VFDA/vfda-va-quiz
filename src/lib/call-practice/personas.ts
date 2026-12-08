@@ -5,6 +5,7 @@ import "server-only";
 // numbers (reserved for fiction), and no real addresses.
 
 import { createAdminClient } from "@/lib/supabase/server";
+import type { CallObjection } from "./objections";
 import type { CallType, ChallengeLevel, Roleplay } from "./types";
 
 type Db = ReturnType<typeof createAdminClient>;
@@ -23,7 +24,12 @@ export type Persona = {
   roleplay?: { title: string; brief: string; scenario?: string };
   // Easy and challenging calls (calls made before these were added have neither).
   purpose?: CallPurpose;
-  objections?: string[]; // challenging: the objection labels, for the grader
+  objections?: string[]; // challenging: the objections, in the patient's words
+  // Challenging: where the objections came from (the office's objection list,
+  // or VFDA's standard ones when the office's scripts have none) and, for the
+  // office's, its scripted answer, which the grader checks against.
+  objectionSource?: "office" | "vfda_standard";
+  objectionDetails?: CallObjection[];
   challengeLevel?: ChallengeLevel;
   outbound?: boolean; // the VA calls the patient
 };
@@ -127,15 +133,18 @@ const OBJECTIONS: Objection[] = [
   },
 ];
 
-// The objections for one challenging call (always one, at most two), in the
-// order the patient raises them.
-function pickObjections(purpose: CallPurpose, level: ChallengeLevel): { label: string; say: string }[] {
+// How many objections a challenging call has: one, at most two.
+export const objectionCount = (level: ChallengeLevel) => (level === "hard" ? 2 : level === "standard" && Math.random() < 0.25 ? 2 : 1);
+
+// Gentle: mild. Standard: the main objection firm, a second one mild. Hard: firm.
+const firmAt = (level: ChallengeLevel, i: number) => level === "hard" || (level === "standard" && i === 0);
+
+// VFDA's standard objections, only for an office whose scripts have none.
+function vfdaObjections(purpose: CallPurpose, level: ChallengeLevel, count: number): { label: string; say: string }[] {
   const fit = shuffle(OBJECTIONS.filter((o) => o.fits.includes(purpose)));
-  const count = level === "hard" ? 2 : level === "standard" && Math.random() < 0.25 ? 2 : 1;
   return fit.slice(0, count).map((o, i) => ({
     label: o.label,
-    // Gentle: mild. Standard: the main objection firm, a second one mild. Hard: firm.
-    say: level === "hard" || (level === "standard" && i === 0) ? o.firm : o.mild,
+    say: firmAt(level, i) ? o.firm : o.mild,
   }));
 }
 
@@ -190,6 +199,10 @@ export function makePersona(input: {
   roleplay: Roleplay | null;
   challengeLevel: ChallengeLevel;
   scenarioStem?: string | null;
+  // Challenging: the office's objections picked for this call (empty: the
+  // office's scripts have none, so VFDA's standard ones are used).
+  officeObjections?: CallObjection[];
+  objectionCount?: number;
 }): Persona {
   const [firstName, voice] = pick(FIRST);
   const persona: Persona = {
@@ -215,20 +228,41 @@ export function makePersona(input: {
     return persona;
   }
 
-  const purpose = pick(PURPOSES);
+  const office = input.callType === "challenging" ? (input.officeObjections ?? []) : [];
+  const purpose = office.length ? purposeFor(office.map((o) => o.objection).join(" ")) : pick(PURPOSES);
   persona.purpose = purpose;
   persona.outbound = CALL_PURPOSES[purpose].outbound;
   if (input.callType === "challenging") {
-    const objections = pickObjections(purpose, input.challengeLevel);
     persona.challengeLevel = input.challengeLevel;
-    persona.objections = objections.map((o) => o.label);
-    persona.asks = objections.map((o) => o.say);
+    if (office.length) {
+      persona.objectionSource = "office";
+      persona.objectionDetails = office;
+      persona.objections = office.map((o) => o.objection);
+      persona.asks = office.map((o, i) =>
+        firmAt(input.challengeLevel, i)
+          ? `Raise this in your own words: "${o.objection}" If the VA's first answer doesn't settle it, press on it once more.`
+          : `Raise this lightly, in your own words: "${o.objection}"`,
+      );
+    } else {
+      const objections = vfdaObjections(purpose, input.challengeLevel, input.objectionCount ?? objectionCount(input.challengeLevel));
+      persona.objectionSource = "vfda_standard";
+      persona.objections = objections.map((o) => o.label);
+      persona.asks = objections.map((o) => o.say);
+    }
     persona.style =
       input.challengeLevel === "hard"
         ? "Busy and a little skeptical, but fair. You push back, then come around when the VA handles it well."
         : "Friendly, with a real concern. You come around once the VA handles it reasonably.";
   }
   return persona;
+}
+
+// A call purpose that fits the office's objection: an existing patient for
+// cancelling, rescheduling or "I'm feeling better", otherwise a new caller.
+function purposeFor(text: string): CallPurpose {
+  if (/cancel|reschedul|feel(ing)? better|don'?t need|move my|confirm/i.test(text)) return pick(["existing_booking", "reschedule"] as const);
+  if (/hours|park|where|open|bring|how long/i.test(text)) return pick(["faq", "new_patient"] as const);
+  return "new_patient";
 }
 
 // About 5 minutes a call. The VA leads and ends the call; past the wrap-up

@@ -23,7 +23,7 @@ import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/server";
 import type { StoredPersona } from "./calls";
 import { CALL_PURPOSES } from "./personas";
-import { sourceLabel, type CallContext } from "./rules";
+import { cardName, sourceLabel, type CallContext } from "./rules";
 import type { CadenceSource, CallType, TranscriptEntry } from "./types";
 
 type Db = ReturnType<typeof createAdminClient>;
@@ -161,15 +161,23 @@ export async function gradeCall(input: {
   }
 
   const p = input.persona;
+  const planned = p.objectionDetails?.length
+    ? `\nThe patient's objection(s), from the office's phone scripts. Grade the objection steps against the office's scripted answer (its intent, not exact words; an answer in the VA's own words that covers the same points is met):\n${p.objectionDetails
+        .map((o) => `- "${o.objection}" Office's answer: ${o.answer || "(none scripted: use the standard steps)"}${o.card ? ` (card: ${o.card})` : ""}`)
+        .join("\n")}\n`
+    : p.objections?.length
+      ? ` The patient's planned objection(s): ${p.objections.join("; ")}${p.objectionSource === "vfda_standard" ? " (VFDA standard objections: the office's scripts have none)" : ""}.\n`
+      : "\n";
   const about = p.purpose
-    ? `\nWhat the call was about: ${CALL_PURPOSES[p.purpose].label}.${p.objections?.length ? ` The patient's planned objection(s): ${p.objections.join("; ")}.` : ""}\n`
+    ? `\nWhat the call was about: ${CALL_PURPOSES[p.purpose].label}.${planned}`
     : input.callType === "easy" || input.callType === "challenging"
       ? "\nWork out from the transcript what the call was about and which objection(s) came up.\n"
       : "";
   const scripts = Object.entries(input.ctx.scripts).map(([k, v]) => `- ${k}: ${v}`).join("\n") || "- (none on file)";
   const cadence = input.ctx.cadence.map((c) => `- ${c.key} (${c.label}): ${c.value}`).join("\n");
   const lines = input.transcript.map((t) => `${t.speaker === "va" ? "VA" : "Patient"}: ${t.text}`).join("\n");
-  const cards = reviewCards(input.ctx);
+  // The objection's own card first: that's where the scripted answer is.
+  const cards = [...new Set([...(p.objectionDetails ?? []).flatMap((o) => (o.card ? [cardName(o.card)] : [])), ...reviewCards(input.ctx)])];
 
   const content = `Call type: ${input.callType.replace("_", " ")}. Office: ${input.ctx.officeName}.
 ${about}${key}
@@ -277,9 +285,9 @@ export function shapeGrade(
     ...fb.possible_real_data.map((f) => ({ kind: "possible_real_data" as const, quote: f.quote, reason: f.reason })),
     ...realDataPatterns(input.transcript),
   ];
-  const cardName = (c: string) => input.cards.find((k) => k.toLowerCase() === c.trim().toLowerCase());
+  const knownCard = (c: string) => input.cards.find((k) => k.toLowerCase() === c.trim().toLowerCase());
   const tryNext = fb.try_next.slice(0, 2);
-  const review = tryNext.length ? [...new Set(fb.review.map(cardName).filter((c): c is string => !!c))].slice(0, 2) : [];
+  const review = tryNext.length ? [...new Set(fb.review.map(knownCard).filter((c): c is string => !!c))].slice(0, 2) : [];
 
   return {
     result: !critical && coverage !== null && coverage >= PASS_COVERAGE && objectionHandled ? "passed" : "practice_again",
