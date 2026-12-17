@@ -1,4 +1,7 @@
+import { loadReportsFor } from "@/lib/call-practice/report";
+import { cardBuilderAuthorized, emailsOf, officeOfEmails } from "@/lib/card-builder-access";
 import { QUIZ_REPORT_BUCKET } from "@/lib/quiz-reports";
+import { loadProgram } from "@/lib/training-program";
 import { createAdminClient } from "@/lib/supabase/server";
 
 // Read-only quiz results for the VFDA Card Builder (vfda-card-builder.vercel.app), which shows them
@@ -7,7 +10,9 @@ import { createAdminClient } from "@/lib/supabase/server";
 //   Authorization: Bearer <CARD_BUILDER_API_KEY>   (same value in both Vercel projects)
 // The office is found by its doctors' emails. For each VA of the office and each quiz slot
 // (week 1-2, day 1-5): the best score, whether it was retaken, and a 1-hour link to the
-// doctor report PDF of the best attempt. Nothing is written.
+// doctor report PDF of the best attempt. Also per VA: their call practice reports (one per 10 calls)
+// and their training program (8 sessions over 4 weeks: focus area, strength, status). The Card Builder
+// gets those PDFs from /api/card-builder/pdf. Nothing is written.
 
 const LINK_SECONDS = 60 * 60;
 
@@ -21,23 +26,17 @@ type AttemptRow = {
 };
 
 export async function GET(request: Request) {
-  const key = process.env.CARD_BUILDER_API_KEY;
-  if (!key || request.headers.get("authorization") !== `Bearer ${key}`) {
+  if (!cardBuilderAuthorized(request)) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
-  const emails = (new URL(request.url).searchParams.get("emails") ?? "")
-    .split(",")
-    .map((e) => e.trim().toLowerCase())
-    .filter((e) => /^[^@\s]+@[^@\s]+$/.test(e))
-    .slice(0, 20);
+  const emails = emailsOf(new URL(request.url).searchParams.get("emails"));
   if (!emails.length) return Response.json({ office: null, vas: [] });
 
   const db = createAdminClient();
-  const { data: doctors, error: docError } = await db.from("profiles").select("email, office_id").eq("role", "doctor").not("office_id", "is", null);
-  if (docError) return Response.json({ error: docError.message }, { status: 500 });
-  const match = (doctors ?? []).find((d: { email: string; office_id: string | null }) => emails.includes(d.email.trim().toLowerCase()));
-  if (!match?.office_id) return Response.json({ office: null, vas: [] });
-  const officeId = match.office_id as string;
+  const found = await officeOfEmails(db, emails);
+  if ("error" in found) return Response.json({ error: found.error }, { status: 500 });
+  if (!found.officeId) return Response.json({ office: null, vas: [] });
+  const officeId = found.officeId;
 
   const [office, vas, days, attempts] = await Promise.all([
     db.from("offices").select("name").eq("id", officeId).maybeSingle(),
@@ -60,6 +59,8 @@ export async function GET(request: Request) {
   const storage = db.storage.from(QUIZ_REPORT_BUCKET);
 
   const pct = (a: AttemptRow) => (a.max_points ? Math.round((Number(a.first_try_points ?? 0) / a.max_points) * 100) : 0);
+
+  const calls = await loadReportsFor(db, { officeIds: [officeId] });
 
   const out = [];
   for (const va of (vas.data ?? []) as { id: string; full_name: string; email: string }[]) {
@@ -88,7 +89,32 @@ export async function GET(request: Request) {
         report_pdf: link,
       });
     }
-    out.push({ name: va.full_name || va.email, quizzes });
+    const { program, sessions } = await loadProgram(db, va.id, officeId).catch(() => ({ program: null, sessions: [] }));
+    out.push({
+      id: va.id,
+      name: va.full_name || va.email,
+      quizzes,
+      calls: calls
+        .filter((c) => c.va_id === va.id)
+        .sort((x, y) => x.sequence - y.sequence)
+        .map((c) => ({ id: c.id, sequence: c.sequence, first: c.content.firstCall, last: c.content.lastCall, label: c.content.label, created_at: c.created_at })),
+      program:
+        program && program.bank
+          ? {
+              status: program.status,
+              test: program.trigger === "test",
+              start_sunday: program.start_sunday,
+              sessions: sessions.map((x) => ({
+                number: x.number,
+                week: x.week,
+                focus: { title: x.focus.title, text: x.focus.text, why: x.focus.why },
+                strength: x.strength.text,
+                status: x.status,
+                sheet: !!x.sheet,
+              })),
+            }
+          : null,
+    });
   }
   return Response.json({ office: { name: (office.data as { name?: string } | null)?.name ?? "" }, vas: out });
 }
